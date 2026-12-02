@@ -51,18 +51,18 @@
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "rgba(0,0,0,0)",
       font: { color: "#8b95a5", size: 11, family: FONT },
-      margin: { l: 60, r: o.y2Title ? 58 : 18, t: o.title ? 48 : 18, b: 38 },
+      margin: { l: o.marginLeft || 60, r: o.y2Title ? 58 : 18, t: o.title ? 58 : 18, b: 38 },
       hovermode: "x unified",
       hoverlabel: {
         bgcolor: "rgba(9,13,19,.94)",
         bordercolor: "rgba(190,215,240,.18)",
         font: { size: 11, family: FONT, color: "#dfe9f5" },
       },
-      xaxis: { gridcolor: COLOR.grid, zeroline: false, tickfont: { size: 10 } },
+      xaxis: { gridcolor: COLOR.grid, zeroline: false, tickfont: { size: 10 }, automargin: true },
       // 不要用 ",.0f"：pH 7.38 会被四舍五入成 7，VFA/TAC 0.06 变成 0。
       // ",.2~f" 保留两位并去掉多余的零：2,400 / 7.38 / 0.06 都正常。
-      yaxis: { gridcolor: COLOR.grid, zeroline: false, tickfont: { size: 10 }, tickformat: ",.2~f" },
-      legend: { orientation: "h", y: 1.12, x: 0, font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" },
+      yaxis: { gridcolor: COLOR.grid, zeroline: false, tickfont: { size: 10 }, tickformat: ",.2~f", automargin: true },
+      legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 0, font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" },
     };
     if (o.title) {
       out.title = {

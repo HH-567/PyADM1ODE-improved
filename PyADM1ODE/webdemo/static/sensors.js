@@ -20,6 +20,7 @@ function syncButtons() {
   $("poll6").disabled = !on;
   $("push").disabled = !on;
   $("perturb").disabled = !on;
+  $("reset").disabled = !on;
 }
 
 /** 模拟工艺变化：把罐内参数拉开，再让诊断去识别。 */
@@ -40,6 +41,30 @@ async function perturb() {
     );
   } catch (e) {
     setStatus("施加偏移失败：" + e.message, "err");
+  } finally {
+    state.busy = false;
+    syncButtons();
+  }
+}
+
+/** 重置：清空读数与滤波器，罐内状态与计划保留。 */
+async function resetSensor() {
+  if (!state.active) return;
+  const n = (state.snap && state.snap.hourly && state.snap.hourly.t.length) || 0;
+  const ok = confirm(
+    `确定清空已采集的 ${n} 条读数和滤波器状态？\n\n罐内状态、投料计划和日程都不会动，之后重新开始记录。`
+  );
+  if (!ok) return;
+  state.busy = true;
+  syncButtons();
+  try {
+    const snap = await post("/api/sensors/reset", {});
+    state.snap = snap;
+    render(snap);
+    await refreshDiagnosis();
+    setStatus(`已重置：读数与滤波器清空，罐仍在第 ${snap.day} 天（诊断仍基于罐内状态）。`, "ok");
+  } catch (e) {
+    setStatus("重置失败：" + e.message, "err");
   } finally {
     state.busy = false;
     syncButtons();
@@ -159,6 +184,7 @@ $("poll").addEventListener("click", () => poll(1));
 $("poll6").addEventListener("click", () => poll(6));
 $("push").addEventListener("click", push);
 $("perturb").addEventListener("click", perturb);
+$("reset").addEventListener("click", resetSensor);
 
 // 范例演示：用合成快照跑同一套规则，标清"（合成）"，随时可回到实时
 document.querySelectorAll("[data-demo]").forEach((btn) =>
@@ -237,7 +263,7 @@ $("push").addEventListener("click", push);
       refreshDiagnosis();
       setStatus(`已接上工作区会话：第 ${j.day} 天（罐龄 ${j.t_days.toFixed(2)} 天）。`, "ok");
     } else {
-      setStatus("还没有会话：先到「按天推进」启动一个工作区会话，再回来读数。", "err");
+      setStatus("还没有会话：先到「日常运行」启动一个工作区会话，再回来读数。", "err");
     }
   } catch (e) {
     setStatus("读取会话失败：" + e.message, "err");

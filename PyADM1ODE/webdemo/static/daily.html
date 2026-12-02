@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PyADM1ODE · 按天推进</title>
+<title>PyADM1ODE · 日常运行</title>
 <link rel="stylesheet" href="/static/lab.css" />
 <script src="/static/plotly.min.js"></script>
 <script src="/static/chart-theme.js"></script>
@@ -20,6 +20,7 @@
     background: #0b0e13; color: var(--muted); border: 1px solid var(--line2); border-radius: 6px;
     width: auto; display: inline-block; margin-right: 4px; }
   .btn-mini:hover { color: #eaf3fc; border-color: var(--accent); }
+  #btn-step, #btn-run7, #btn-live { font-size: 10.5px; padding: 6px 2px; margin: 0; white-space: nowrap; }
   .btns { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
   .btn { width: 100%; cursor: pointer; font-family: var(--mono); font-size: 12px; color: #eaf3fc;
     background: #123033; border: 1px solid rgba(111,227,212,.45); border-radius: 7px; padding: 9px 10px; }
@@ -55,6 +56,11 @@
     background: #0d1218; border: 1px solid rgba(190,215,240,.18);
     font-family: var(--mono); box-shadow: 0 20px 60px rgba(0,0,0,.6); }
   .modal-box h3 { margin: 0 0 8px; font-size: 14px; color: #eaf3fc; font-weight: 600; }
+  .plan-row { display: flex; gap: 4px; align-items: center; margin-bottom: 5px; flex-wrap: wrap; }
+  .plan-row input[type="date"] { width: 108px; font-size: 11px; padding: 3px 4px; }
+  .plan-row input[type="number"] { width: 54px; font-size: 11px; padding: 3px 4px; }
+  .plan-row button { padding: 2px 6px; }
+  .btn-mini.on { background: #6fe3d4; border-color: #6fe3d4; color: #061018; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -62,12 +68,12 @@
   <div class="brand">
     <div class="dot">AD</div>
     <div>
-      <h1>按天推进</h1>
-      <p>DAILY · 每天选加什么料，也可以交给推荐配料</p>
+      <h1>日常运行</h1>
+      <p>DAILY · 每天投料、推进、记录，也可以交给推荐配料</p>
     </div>
   </div>
   <div class="spacer"></div>
-  <a class="back" href="/">← 返回仪表盘</a>
+  <a class="back" href="/">← 运行总览</a>
 </header>
 
 <main class="layout">
@@ -97,15 +103,41 @@
 
     <div class="btns">
       <button id="start" class="btn">启动会话</button>
-      <button id="advance" class="btn" disabled>加这些料，推进一天</button>
-      <button id="auto7" class="btn ghost" disabled>用当前配比连跑 7 天</button>
+      <button id="advance" class="btn" disabled>按当前配置推进</button>
     </div>
 
-    <div class="field" style="margin-top:8px">
-      <label for="goto-day">跳到第几天（回放）</label>
-      <div style="display:grid; grid-template-columns:1fr 92px; gap:6px">
-        <input id="goto-day" type="number" min="0" max="2000" value="0" />
-        <button id="btn-goto" class="btn-mini">跳转</button>
+    <h2>推进方式</h2>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px">
+      <div class="field"><label for="step-days">步长（天/步）</label><input id="step-days" type="number" value="1" min="0.05" max="30" step="0.05" /></div>
+      <div class="field"><label for="live-speed">实时速度（天/秒）</label><input id="live-speed" type="number" value="4" min="0.2" max="60" step="0.5" /></div>
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:6px">
+      <button id="btn-step" class="btn-mini" disabled>推进 1 步</button>
+      <button id="btn-run7" class="btn-mini" disabled>推进 7 天</button>
+      <button id="btn-live" class="btn-mini" disabled>实时推进</button>
+    </div>
+    <div class="field"><label for="goto-day">推进到第几天</label>
+      <div style="display:grid; grid-template-columns:1fr 84px; gap:6px">
+        <input id="goto-day" type="number" min="0" max="5000" value="30" />
+        <button id="btn-goto" class="btn-mini">推进到</button>
+      </div>
+      <div class="hint">按计划逐段推进；步长决定每步走几天（可小于 1 天）。</div>
+    </div>
+
+    <h2>投料计划 <span class="unit">未来任意日期</span></h2>
+    <div class="hint" style="margin-bottom:6px">按日期排产：同一段内每天投同样的料。没排到的日子沿用上一次的配比。</div>
+    <div id="plan-rows"></div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px">
+      <button id="plan-add" class="btn-mini">＋ 加一段</button>
+      <button id="plan-save" class="btn-mini">保存计划</button>
+    </div>
+    <div class="hint" id="plan-hint">还没有计划。</div>
+
+    <div class="field" style="margin-top:10px">
+      <label for="rewind-day">回放到第几天（丢弃之后的数据）</label>
+      <div style="display:grid; grid-template-columns:1fr 84px; gap:6px">
+        <input id="rewind-day" type="number" min="0" max="5000" value="0" />
+        <button id="btn-rewind" class="btn-mini">回放</button>
       </div>
       <div class="hint">从初始状态按当时的投料重放，约 0.05 秒/天；小时读数会清空。</div>
     </div>
@@ -179,5 +211,6 @@
   </div>
 </div>
 <script src="/static/daily.js"></script>
+<script src="/static/nav.js"></script>
 </body>
 </html>

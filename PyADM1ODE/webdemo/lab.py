@@ -25,7 +25,6 @@ from pyadm1ode_calibration.calibration.core.simulator import PlantSimulator
 
 from pyadm1 import BiogasPlant, Feedstock
 from pyadm1.configurator.plant_configurator import PlantConfigurator
-from pyadm1.core import set_solver_backend_override
 
 SUBS = ["maize_silage_milk_ripeness", "swine_manure", "cattle_manure"]
 FLOWS = [11.4, 6.1, 5.0]
@@ -97,7 +96,7 @@ def calibrate(
 
     days = int(max(5, min(90, days)))
     t0 = time.perf_counter()
-    set_solver_backend_override("scipy")
+    # 跟随全局后端：标定/估计的开销在最小二乘与 UKF 本身，与积分器无关
     warnings.filterwarnings("ignore", message=".*TAC <= 0.*")
 
     # 1) 实测数据：用真值跑一遍
@@ -180,7 +179,7 @@ def estimate(
     n_state = 41
 
     t0 = time.perf_counter()
-    set_solver_backend_override("scipy")
+    # 跟随全局后端：标定/估计的开销在最小二乘与 UKF 本身，与积分器无关
     warnings.filterwarnings("ignore", message=".*TAC <= 0.*")
 
     rng = np.random.default_rng(7)

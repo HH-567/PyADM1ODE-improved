@@ -173,8 +173,8 @@ function resetDefaults() {
   $("vgas").value = d.v_gas;
   $("duration").value = d.duration;
   $("dt").value = d.dt;
-  $("backend").value = d.backend;
-  $("badge-backend").textContent = d.backend;
+  $("backend").value = "auto";
+  $("badge-backend").textContent = "auto";
   state.feeds = d.feed.map((f) => ({ ...f }));
   renderFeeds();
   setStatus("已恢复默认参数");

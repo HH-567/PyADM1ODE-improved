@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PyADM1ODE · 方法演示</title>
+<link rel="stylesheet" href="/static/lab.css" />
+<style>
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 20px; margin: 0 0 6px; color: #eaf3fc; }
+  .lead { color: #8b95a5; font-size: 12.5px; font-family: var(--mono); margin-bottom: 22px; line-height: 1.6; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .card { display: block; text-decoration: none; border: 1px solid rgba(190,215,240,.14);
+    border-radius: 12px; padding: 16px 18px; background: rgba(12,20,32,.6); transition: .15s; }
+  .card:hover { border-color: #6fe3d4; transform: translateY(-1px); }
+  .card h3 { margin: 0 0 6px; font-size: 13.5px; color: #eaf3fc; font-family: var(--mono); }
+  .card .tag { display: inline-block; font-family: var(--mono); font-size: 9.5px; color: #6fe3d4;
+    border: 1px solid rgba(111,227,212,.4); border-radius: 4px; padding: 1px 5px; margin-left: 6px;
+    vertical-align: 2px; }
+  .card p { margin: 0; color: #9fb2c8; font-size: 11.5px; line-height: 1.65; font-family: var(--mono); }
+  .card .go { display: inline-block; margin-top: 10px; font-family: var(--mono); font-size: 11px; color: #6fe3d4; }
+  .note { margin-top: 26px; padding: 12px 16px; border-radius: 10px; font-family: var(--mono);
+    font-size: 11px; color: #9fb2c8; border: 1px solid rgba(190,215,240,.12);
+    background: rgba(12,20,32,.5); line-height: 1.7; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="dot">DM</div>
+    <div>
+      <h1>方法演示</h1>
+      <p>DEMOS · 这些页面不是日常操作，用来解释模型内部怎么算</p>
+    </div>
+  </div>
+  <div class="spacer"></div>
+  <a class="back" href="/">← 运行总览</a>
+</header>
+
+<div class="wrap">
+  <div class="lead">
+    日常使用的是「总览 / 日常运行 / 敏感性分析 / 传感器 / 参数标定」。下面这些是把模型拆开看的演示页，
+    讲解用，不影响生产数据。
+  </div>
+
+  <div class="grid">
+    <a class="card" href="/engine">
+      <h3>求解引擎 <span class="tag">数值</span></h3>
+      <p>看 ODE 求解器怎么一步步推进：步长自适应、刚度、Newton 迭代与残差，以及 SciPy 与 Julia 两条后端的一致性。</p>
+      <span class="go">打开 →</span>
+    </a>
+
+    <a class="card" href="/trace">
+      <h3>三通道分步 <span class="tag">数值</span></h3>
+      <p>同一个初值让三个积分器各走一遍，逐步对照状态轨迹与耗时，说明"结果依赖求解器"到什么程度。</p>
+      <span class="go">打开 →</span>
+    </a>
+
+    <a class="card" href="/system">
+      <h3>组件系统 <span class="tag">结构</span></h3>
+      <p>两级串联装置（酸化罐 + 产甲烷罐）：物料怎么在组件之间流动，各组分如何分配。</p>
+      <span class="go">打开 →</span>
+    </a>
+
+    <a class="card" href="/estimation">
+      <h3>状态估计 <span class="tag">滤波</span></h3>
+      <p>用 3 个量测（气量、甲烷、pH）反推 41 个内部状态，看 UKF 的误差与一致性指标怎么变。</p>
+      <span class="go">打开 →</span>
+    </a>
+
+    <a class="card" href="/sim">
+      <h3>仿真试验台 <span class="tag">原仪表盘</span></h3>
+      <p>自由配置罐容、温度与投料，跑一段仿真并对不同求解器做对比。原来这是首页，现在作为实验入口保留。</p>
+      <span class="go">打开 →</span>
+    </a>
+  </div>
+
+  <div class="note">
+    已合并的页面：「在线更正」并入「传感器」（同一个罐、同一条时间线）；「加料推荐」并入「日常运行」（在推荐区块里带约束与锁定）；
+    「底物库」从日常运行里的「✎ 编辑底物」进入；「工作区」管理从总览页进入。
+  </div>
+</div>
+
+<script src="/static/nav.js"></script>
+</body>
+</html>

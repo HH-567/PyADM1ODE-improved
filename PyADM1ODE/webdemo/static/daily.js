@@ -1,4 +1,4 @@
-/* 按天推进：手动加料 / 按推荐加料（可锁定原料）/ 四指标同轴对比 */
+/* 日常运行：手动加料 / 按推荐加料（可锁定原料）/ 四指标同轴对比 */
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +11,8 @@ const state = {
   cmp: null,
   scenarios: [],
   loop: false,
+  live: false,
+  plan: [],
   cmpMode: false,
   wsName: "",
 };
@@ -30,15 +32,21 @@ function setStatus(t, c) {
 function syncButtons() {
   const on = state.running && !state.busy;
   $("start").disabled = state.busy || state.running;
-  $("advance").disabled = !on || state.loop;
-  $("auto7").disabled = !on || state.loop;
-  $("btn-rec").disabled = !on || state.loop;
-  $("btn-auto").disabled = !on || state.loop;
-  $("btn-cmp").disabled = !on || state.loop;
+  $("advance").disabled = !on || state.loop || state.live;
+  $("btn-step").disabled = !on || state.loop || state.live;
+  $("btn-run7").disabled = !on || state.loop || state.live;
+  $("btn-goto").disabled = !on || state.loop || state.live;
+  $("btn-rewind").disabled = !on || state.loop || state.live;
+  $("btn-rec").disabled = !on || state.loop || state.live;
+  $("btn-auto").disabled = !on || state.loop || state.live;
+  $("btn-cmp").disabled = !on || state.loop || state.live;
   $("btn-export").disabled = !state.running;
-  $("btn-loop").disabled = state.busy || !state.running;
+  $("btn-loop").disabled = state.busy || !state.running || state.live;
   $("btn-loop").textContent = state.loop ? "停止自动推进" : "自动推进（每天重算）";
   $("btn-loop").classList.toggle("on", state.loop);
+  $("btn-live").disabled = !state.running || state.busy || state.loop;
+  $("btn-live").textContent = state.live ? "■ 停止实时" : "▶ 实时推进";
+  $("btn-live").classList.toggle("on", state.live);
   $("btn-cmp-mode").disabled = !state.cmp;
   $("btn-cmp-mode").textContent = state.cmpMode ? "回到实时视图" : "切到对比视图";
   $("btn-cmp-mode").classList.toggle("on", state.cmpMode);
@@ -145,7 +153,7 @@ async function saveSubstrate() {
       name,
       based_on: $("sub-base").value,
       values,
-      note: "按天推进页内新建",
+      note: "日常运行页内新建",
     });
     // 刷新底物列表，并把这行切到新建的底物
     const res = await fetch("/api/substrates").then((r) => r.json());
@@ -201,6 +209,7 @@ async function switchWorkspace(id) {
       for (const [sid, q] of Object.entries(st.feed)) addRow(sid, q);
       render(st);
       buildScenarios(st.feed);
+      renderPlan(st);
       setStatus(`已切到工作区，第 ${st.day} 天。`, "ok");
     } else {
       state.running = false;
@@ -235,10 +244,123 @@ async function createWorkspace() {
   }
 }
 
-/** 跳到第 N 天：后端从初值按历史投料重放，前端只负责展示。 */
-async function jumpToDay() {
+/* ---------------------------------------------------------------- 推进 */
+
+function readStep() {
+  const v = parseFloat($("step-days").value);
+  return Math.max(0.05, Math.min(30, isNaN(v) ? 1 : v));
+}
+
+function statusLine(j) {
+  const l = j.latest;
+  if (!l || l.q_gas === null) return;
+  setStatus(
+    `第 ${j.day} 天（罐龄 ${j.t_days.toFixed(2)}）｜ 沼气 ${l.q_gas.toFixed(0)} ｜ 甲烷 ${l.q_ch4.toFixed(0)} ｜ pH ${l.ph.toFixed(2)} ｜ OLR ${l.olr.toFixed(2)}`,
+    l.ph < 6.8 ? "err" : "ok"
+  );
+}
+
+async function doAdvance(opts, quiet) {
+  if (!state.running) return null;
+  if (!quiet) {
+    state.busy = true;
+    syncButtons();
+  }
+  try {
+    const body = Object.assign({ step: readStep(), use_plan: true }, opts);
+    const j = await post("/api/daily/advance", body);
+    state.last = j;
+    render(j);
+    updatePlanHint(j);
+    return j;
+  } finally {
+    if (!quiet) {
+      state.busy = false;
+      syncButtons();
+    }
+  }
+}
+
+/** 一步：手填的配料只管当步，之后按计划走。 */
+async function onStep() {
+  try {
+    const f = readFeed();
+    const j = await doAdvance({ feed: Object.keys(f).length ? f : null, steps: 1 });
+    if (j) statusLine(j);
+  } catch (e) {
+    setStatus("推进失败：" + e.message, "err");
+  }
+}
+
+async function onRunDays() {
+  if (!state.last) return;
+  try {
+    const j = await doAdvance({ target_day: state.last.t_days + 7 });
+    if (j) statusLine(j);
+  } catch (e) {
+    setStatus("推进失败：" + e.message, "err");
+  }
+}
+
+async function onAdvanceTo() {
+  if (!state.last) return;
+  const target = parseFloat($("goto-day").value);
+  if (isNaN(target) || target <= 0) {
+    setStatus("填一个大于 0 的天数", "err");
+    return;
+  }
+  if (target <= state.last.t_days) {
+    setStatus("这个天数已经过去了，用下面的「回放」", "err");
+    return;
+  }
+  setStatus(`推进到第 ${target} 天…`, "busy");
+  try {
+    const j = await doAdvance({ target_day: target });
+    if (j) statusLine(j);
+  } catch (e) {
+    setStatus("推进失败：" + e.message, "err");
+  }
+}
+
+/** 实时推进：按每秒天数持续走，随时可停。 */
+function toggleLive() {
+  if (state.live) {
+    state.live = false;
+    syncButtons();
+    setStatus("实时推进已停止。", "");
+    return;
+  }
   if (!state.running) return;
-  const day = parseInt($("goto-day").value, 10);
+  state.live = true;
+  syncButtons();
+
+  const speed = Math.max(0.2, Math.min(60, parseFloat($("live-speed").value) || 4));
+  const interval = 250;
+  const perTick = Math.max(0.02, (speed * interval) / 1000);
+
+  const run = async () => {
+    while (state.live) {
+      try {
+        const target = (state.last ? state.last.t_days : 0) + perTick;
+        const j = await doAdvance({ target_day: target }, true);
+        if (j) statusLine(j);
+      } catch (e) {
+        state.live = false;
+        setStatus("实时推进中断：" + e.message, "err");
+        break;
+      }
+      await new Promise((r) => setTimeout(r, interval));
+    }
+    state.live = false;
+    syncButtons();
+  };
+  run();
+}
+
+/** 回放：从初值按历史投料重放，丢弃之后的数据。 */
+async function rewindTo() {
+  if (!state.running) return;
+  const day = parseFloat($("rewind-day").value);
   if (isNaN(day) || day < 0) {
     setStatus("填一个不小于 0 的天数", "err");
     return;
@@ -247,19 +369,126 @@ async function jumpToDay() {
   syncButtons();
   setStatus(`正在回放到第 ${day} 天…（每天约 0.05 秒）`, "busy");
   try {
-    const j = await post("/api/daily/goto", { day });
+    const j = await post("/api/daily/goto", { day: Math.round(day) });
     state.last = j;
     state.cmp = null;
     state.cmpMode = false;
     render(j);
     writeFeed(j.feed, readAdjustable());
     buildScenarios(j.feed);
-    setStatus(`已回到第 ${j.day} 天（罐龄 ${j.t_days.toFixed(2)} 天）。这之后的数据已丢弃。`, "ok");
+    renderPlan(j);
+    renderPlan(j);
+    setStatus(`已回到第 ${j.day} 天（罐龄 ${j.t_days.toFixed(2)}）。这之后的数据已丢弃。`, "ok");
   } catch (e) {
-    setStatus("跳转失败：" + e.message, "err");
+    setStatus("回放失败：" + e.message, "err");
   } finally {
     state.busy = false;
     syncButtons();
+  }
+}
+
+/* ---------------------------------------------------------------- 投料计划 */
+
+function planBaseDate() {
+  return (state.last && state.last.start_date) || "";
+}
+
+function dayToDate(day) {
+  const base = planBaseDate();
+  if (!base) return "";
+  const d = new Date(base + "T00:00:00");
+  d.setDate(d.getDate() + Math.max(0, day - 1));
+  return d.toISOString().slice(0, 10);
+}
+
+function dateToDay(str) {
+  const base = planBaseDate();
+  if (!base || !str) return 1;
+  const a = new Date(base + "T00:00:00");
+  const b = new Date(str + "T00:00:00");
+  return Math.round((b - a) / 86400000) + 1;
+}
+
+function planSubstrates() {
+  if (state.last && state.last.feed) return Object.keys(state.last.feed);
+  return [];
+}
+
+function addPlanRow(entry) {
+  const ids = planSubstrates();
+  const start = entry ? entry.start_day : state.last ? state.last.next_day : 1;
+  const end = entry ? entry.end_day : start + 6;
+  const feed = (entry && entry.feed) || (state.last ? state.last.feed : {});
+  const row = document.createElement("div");
+  row.className = "plan-row";
+  row.innerHTML = `
+    <input type="date" class="p-start" value="${dayToDate(start)}" />
+    <input type="date" class="p-end" value="${dayToDate(end)}" />
+    ${ids
+      .map(
+        (id) =>
+          `<input type="number" class="p-feed" data-id="${id}" min="0" step="0.5"
+             value="${(parseFloat(feed[id]) || 0).toFixed(1)}"
+             title="${(state.last.feed_names && state.last.feed_names[id]) || id}" />`
+      )
+      .join("")}
+    <button class="btn-mini" title="删除这一段">×</button>`;
+  row.querySelector("button").addEventListener("click", () => row.remove());
+  $("plan-rows").appendChild(row);
+}
+
+function renderPlan(snap) {
+  const s = snap || state.last;
+  if (!s) return;
+  $("plan-rows").innerHTML = "";
+  const plan = s.plan || [];
+  for (const entry of plan) addPlanRow(entry);
+  updatePlanHint(s);
+}
+
+function updatePlanHint(s) {
+  const plan = (s && s.plan) || [];
+  const ids = planSubstrates();
+  const names = ids.map((id) => (s.feed_names && s.feed_names[id]) || id.split("_")[0]);
+  if (!plan.length) {
+    $("plan-hint").textContent = `还没有计划。按「＋ 加一段」填写日期区间；列的顺序是：${names.join(" / ")}`;
+    return;
+  }
+  const next = s.next_day;
+  const hit = plan.find((e) => e.start_day <= next && next <= e.end_day);
+  $("plan-hint").textContent =
+    `共 ${plan.length} 段，列顺序：${names.join(" / ")}。` +
+    (hit
+      ? `下一天（第 ${next} 天 = ${dayToDate(next)}）按计划加料。`
+      : `下一天（第 ${next} 天）没有排产，沿用当前配比。`);
+}
+
+function readPlan() {
+  const out = [];
+  for (const row of $("plan-rows").querySelectorAll(".plan-row")) {
+    const feed = {};
+    row.querySelectorAll(".p-feed").forEach((inp) => {
+      const v = parseFloat(inp.value);
+      if (v > 0) feed[inp.dataset.id] = v;
+    });
+    if (!Object.keys(feed).length) continue;
+    let start = dateToDay(row.querySelector(".p-start").value);
+    let end = dateToDay(row.querySelector(".p-end").value);
+    if (end < start) [start, end] = [end, start];
+    out.push({ start_day: start, end_day: end, feed });
+  }
+  return out;
+}
+
+async function savePlan() {
+  try {
+    const snap = await post("/api/daily/plan", { entries: readPlan() });
+    state.last = snap;
+    render(snap);
+    renderPlan(snap);
+    setStatus(`计划已保存：${(snap.plan || []).length} 段。`, "ok");
+  } catch (e) {
+    setStatus("保存计划失败：" + e.message, "err");
   }
 }
 
@@ -280,35 +509,12 @@ async function start() {
     state.last = j;
     render(j);
     buildScenarios(j.feed);
+    renderPlan(j);
     await loadWorkspaces();
     if (state.wsName) $("ws-hint").textContent = `当前：${state.wsName}。切换会载入它自己的装置状态与曲线。`;
     setStatus("会话已启动。手动加料，或点「按推荐持续推进」。", "ok");
   } catch (e) {
     setStatus("启动失败：" + e.message, "err");
-  } finally {
-    state.busy = false;
-    syncButtons();
-  }
-}
-
-async function advance(days = 1, feed = null) {
-  if (!state.running) return null;
-  const f = feed || readFeed();
-  if (!Object.keys(f).length) {
-    setStatus("今天一种料都没加", "err");
-    return null;
-  }
-  state.busy = true;
-  syncButtons();
-  try {
-    let j = null;
-    for (let i = 0; i < days; i++) {
-      setStatus(`推进中… 第 ${i + 1}/${days} 天`, "busy");
-      j = await post("/api/daily/advance", { feed: f });
-      state.last = j;
-      render(j);
-    }
-    return j;
   } finally {
     state.busy = false;
     syncButtons();
@@ -365,6 +571,7 @@ async function onAutoRecommended() {
       "ok"
     );
     buildScenarios(j.feed);
+    renderPlan(j);
   } catch (e) {
     setStatus("推进失败：" + e.message, "err");
   } finally {
@@ -657,25 +864,14 @@ function render(r) {
 }
 
 $("start").addEventListener("click", start);
-$("advance").addEventListener("click", async () => {
-  try {
-    const j = await advance(1);
-    if (j) {
-      const l = j.latest;
-      setStatus(`第 ${j.day} 天 ｜ 沼气 ${l.q_gas.toFixed(0)} ｜ 甲烷 ${l.q_ch4.toFixed(0)} ｜ pH ${l.ph.toFixed(2)} ｜ OLR ${l.olr.toFixed(2)}`, l.ph < 6.8 ? "err" : "ok");
-    }
-  } catch (e) {
-    setStatus("推进失败：" + e.message, "err");
-  }
-});
-$("auto7").addEventListener("click", async () => {
-  try {
-    const j = await advance(7);
-    if (j) setStatus(`用当前配比连跑到第 ${j.day} 天。`, "ok");
-  } catch (e) {
-    setStatus("推进失败：" + e.message, "err");
-  }
-});
+$("advance").addEventListener("click", onStep);
+$("btn-step").addEventListener("click", onStep);
+$("btn-run7").addEventListener("click", onRunDays);
+$("btn-goto").addEventListener("click", onAdvanceTo);
+$("btn-live").addEventListener("click", toggleLive);
+$("btn-rewind").addEventListener("click", rewindTo);
+$("plan-add").addEventListener("click", () => addPlanRow());
+$("plan-save").addEventListener("click", savePlan);
 $("btn-rec").addEventListener("click", onRecommendOnly);
 $("btn-auto").addEventListener("click", onAutoRecommended);
 $("btn-cmp").addEventListener("click", onCompare);
@@ -687,7 +883,6 @@ $("btn-cmp-mode").addEventListener("click", () => {
   syncButtons();
 });
 $("btn-export").addEventListener("click", () => window.open("/api/daily/export.csv", "_blank"));
-$("btn-goto").addEventListener("click", jumpToDay);
 $("add-row").addEventListener("click", () => addRow());
 $("ws-select").addEventListener("change", (e) => switchWorkspace(e.target.value));
 $("ws-new").addEventListener("click", createWorkspace);
@@ -720,6 +915,7 @@ $("sub-cancel").addEventListener("click", () => {
       for (const [id, q] of Object.entries(st.feed)) addRow(id, q, free ? free[Object.keys(st.feed).indexOf(id)] : true);
       render(st);
       buildScenarios(st.feed);
+      renderPlan(st);
       setStatus(`已恢复：第 ${st.day} 天。`, "ok");
     } else {
       addRow("maize_silage_milk_ripeness", 11.4);

@@ -44,7 +44,7 @@
     </div>
   </div>
   <div class="spacer"></div>
-  <a class="back" href="/">← 返回仪表盘</a>
+  <a class="back" href="/">← 运行总览</a>
 </header>
 
 <main class="layout">
@@ -73,7 +73,11 @@
     <div class="field"><label for="ph">pH</label><input id="ph" type="number" step="0.01" /></div>
     <button id="push" class="btn ghost" disabled>注入这条读数</button>
 
-    <div class="status" id="status">先到「按天推进」启动一个工作区会话；这里读的是同一个罐。</div>
+    <h2 style="margin-top:14px">重置</h2>
+    <div class="hint" style="margin-bottom:6px">只清空已采集的读数、滤波器先验和参数漂移记录；<b>罐内状态与投料计划不动</b>。换表或重新标定后用它重新积累一段干净的读数。</div>
+    <button id="reset" class="btn ghost" disabled>重置读数与滤波器</button>
+
+    <div class="status" id="status">先到「日常运行」启动一个工作区会话；这里读的是同一个罐。</div>
   </aside>
 
   <section class="stage">
@@ -103,5 +107,6 @@
 </main>
 
 <script src="/static/sensors.js"></script>
+<script src="/static/nav.js"></script>
 </body>
 </html>

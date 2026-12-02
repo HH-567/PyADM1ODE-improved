@@ -22,7 +22,6 @@ import numpy as np
 
 from pyadm1 import BiogasPlant, Feedstock
 from pyadm1.configurator.plant_configurator import PlantConfigurator
-from pyadm1.core import set_solver_backend_override
 
 import substrates as sub_store
 from daily import V_GAS, V_LIQ, olr_hrt
@@ -137,7 +136,7 @@ def optimize(
     remaining ones are searched; the fixed ones keep their current amount.
     """
     warnings.filterwarnings("ignore", message=".*TAC <= 0.*")
-    set_solver_backend_override("scipy")
+    # 跟随全局后端设置，不再强制 scipy
     limits = limits or Limits()
     t_start = time.perf_counter()
 

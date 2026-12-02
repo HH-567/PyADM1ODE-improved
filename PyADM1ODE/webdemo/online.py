@@ -43,7 +43,7 @@ class OnlineConfig:
     noise: float = 0.02
     calib_every: int = 6
     seed: int = 7
-    backend: str = "scipy"
+    backend: str = ""  # 空 = 跟随全局设置，避免这里把全站悄悄改回 scipy
     # k_hyd_ch 在稳态上几乎不敏感（单因素 |S|≈0.03），漂移了也看不出来；
     # k_m_ac 是筛选实验里排第一的参数（|S|≈3.0），漂移会立刻反映到产气。
     parameter: str = "k_m_ac"
@@ -59,7 +59,8 @@ class OnlineSession:
 
     def __post_init__(self) -> None:
         warnings.filterwarnings("ignore", message=".*TAC <= 0.*")
-        set_solver_backend_override(self.cfg.backend)
+        if self.cfg.backend:
+            set_solver_backend_override(self.cfg.backend)
         self.rng = np.random.default_rng(self.cfg.seed)
         days = self.cfg.warmup_days + 2.0
         self.truth = self._build(days)

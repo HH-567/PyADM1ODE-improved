@@ -18,16 +18,6 @@
       <p>厌氧消化模型 · 可视化操作平台</p>
     </div>
   </div>
-  <nav class="topnav">
-    <a href="/engine" target="_blank" rel="noopener">求解引擎</a>
-    <a href="/trace" target="_blank" rel="noopener">三通道</a>
-    <a href="/system" target="_blank" rel="noopener">组件系统</a>
-    <a href="/calibration" target="_blank" rel="noopener">参数标定</a>
-    <a href="/estimation" target="_blank" rel="noopener">状态估计</a>
-    <a href="/substrates" target="_blank" rel="noopener">底物库</a>
-    <a href="/daily" target="_blank" rel="noopener">按天推进</a>
-    <a href="/sensors" target="_blank" rel="noopener">传感器</a>
-  </nav>
   <div class="badges">
     <span class="badge" id="badge-model">ADM1da · 41 状态</span>
     <span class="badge" id="badge-version">v0.6.2</span>
@@ -80,7 +70,8 @@
       <div class="field">
         <label for="backend">求解器</label>
         <select id="backend">
-          <option value="scipy">scipy · BDF（默认）</option>
+          <option value="auto" selected>跟随全局（推荐）</option>
+      <option value="scipy">scipy · BDF</option>
           <option value="adm1jl">ADM1jl · Rodas4P（Julia）</option>
         </select>
       </div>
@@ -177,5 +168,6 @@
 </div>
 
 <script src="/static/app.js"></script>
+<script src="/static/nav.js"></script>
 </body>
 </html>

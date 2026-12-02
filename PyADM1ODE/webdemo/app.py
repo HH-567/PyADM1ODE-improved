@@ -19,6 +19,7 @@ import argparse
 import atexit
 import logging
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -98,6 +99,17 @@ def _shutdown_worker() -> None:
     _WORKER.shutdown(wait=False)
 
 
+# 求解后端：进程级设置，所有模块共用。切换必须在 solver 线程上做，
+# set_solver_backend_override 是进程全局状态，跨线程改会让正在跑的那次仿真换引擎。
+_SOLVER_LOCK = threading.Lock()
+_SOLVER: dict[str, Any] = {"backend": "scipy", "julia": False}
+
+
+def _apply_solver_backend(name: str) -> None:
+    """Set the process-wide backend (call on the solver thread)."""
+    set_solver_backend_override(name)
+
+
 def _bootstrap_julia() -> None:
     """Load the Julia runtime **on the solver thread**, once.
 
@@ -110,10 +122,19 @@ def _bootstrap_julia() -> None:
     """
     try:
         if adm1_julia.available():
+            with _SOLVER_LOCK:
+                _SOLVER["julia"] = True
             # available() only loads the package; the first real call still pays
             # PythonCall's PyArray -> Vector compile (~1.5 s). Pay that here too
             # so no click ever waits for it.
             adm1_julia.warmup()
+            # 默认就用 Julia：同一批参数下与 SciPy 结果一致到小数第三位（实测
+            # 相对偏差 <0.001%），而逐步推进快 4 倍、敏感性扫描快 10 倍。
+            # 必须在 solver 线程上设，且要在 warmup 之后。
+            set_solver_backend_override("adm1jl")
+            with _SOLVER_LOCK:
+                _SOLVER["backend"] = "adm1jl"
+            _LOG.info("Julia backend active (adm1jl)")
     except Exception:  # noqa: BLE001 - a missing Julia is a valid state
         _LOG.info("Julia backend unavailable at startup; compare will report it")
 
@@ -140,7 +161,7 @@ class FeedItem(BaseModel):
 class SimRequest(BaseModel):
     """Everything the demo can change about the plant and the run."""
 
-    backend: str = Field(default="scipy", pattern="^(scipy|adm1jl)$")
+    backend: str = Field(default="auto", pattern="^(auto|scipy|adm1jl)$")
     duration: float = Field(default=150.0, gt=0.0, le=1000.0)
     dt: float = Field(default=1.0, gt=0.0, le=5.0)
     temperature_c: float = Field(default=42.0, ge=15.0, le=65.0)
@@ -235,13 +256,16 @@ def run_simulation(req: SimRequest) -> dict:
     save_interval = max(req.dt, req.duration / 400.0)
 
     plant, _ids, _flows = build_plant(req)
-    set_solver_backend_override(req.backend)
+    backend = _SOLVER["backend"] if req.backend == "auto" else req.backend
+    set_solver_backend_override(backend)
     try:
         t_start = time.perf_counter()
         results = plant.simulate(duration=req.duration, dt=req.dt, save_interval=save_interval)
         elapsed = time.perf_counter() - t_start
     finally:
-        set_solver_backend_override(None)
+        # 恢复全局选择，而不是清空：清空会退回环境变量（默认 scipy），
+        # 把用户选好的 Julia 悄悄改掉
+        set_solver_backend_override(_SOLVER["backend"])
 
     if not results:
         raise ValueError("仿真没有返回任何时间点。")
@@ -307,8 +331,49 @@ def run_simulation(req: SimRequest) -> dict:
 
 @app.get("/")
 def index() -> FileResponse:
-    """Serve the single-page dashboard."""
+    """Serve the operating overview — the entry point for daily work."""
+    return FileResponse(STATIC_DIR / "overview.html")
+
+
+@app.get("/sim")
+def sim_page() -> FileResponse:
+    """Serve the simulation bench (the old landing page, now a demo)."""
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/demo")
+def demo_page() -> FileResponse:
+    """Serve the method-demo index."""
+    return FileResponse(STATIC_DIR / "demo.html")
+
+
+class SolverRequest(BaseModel):
+    """Pick the integrator backend for the whole app."""
+
+    backend: str = Field(default="scipy", pattern="^(scipy|adm1jl)$")
+
+
+@app.get("/api/solver")
+def api_solver_get() -> dict:
+    """Which integrator the app is using right now."""
+    with _SOLVER_LOCK:
+        return {"ok": True, "backend": _SOLVER["backend"], "julia": _SOLVER["julia"]}
+
+
+@app.post("/api/solver")
+def api_solver_set(req: SolverRequest) -> dict:
+    """Switch the integrator. Applies to every page, not just this one."""
+    with _SOLVER_LOCK:
+        julia = _SOLVER["julia"]
+    if req.backend == "adm1jl" and not julia:
+        raise HTTPException(status_code=409, detail="Julia 运行时不可用，只能用 SciPy")
+    try:
+        _serial(_apply_solver_backend, req.backend)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+    with _SOLVER_LOCK:
+        _SOLVER["backend"] = req.backend
+        return {"ok": True, "backend": _SOLVER["backend"], "julia": _SOLVER["julia"]}
 
 
 @app.get("/api/meta")
@@ -810,11 +875,32 @@ class DailyStartRequest(BaseModel):
 
 
 class DailyAdvanceRequest(BaseModel):
-    """Today's feed, substrate id -> m³/d."""
+    """One advance: which blend, how big a step, and how far."""
 
-    feed: dict[str, float]
+    feed: dict[str, float] | None = None
+    steps: int = Field(default=1, ge=1, le=200)
+    step: float = Field(default=1.0, gt=0, le=30.0)
+    use_plan: bool = True
+    target_day: float | None = Field(default=None, ge=0, le=5000)
 
 
+class DailyPlanRequest(BaseModel):
+    """Feeding plan: a list of {start_day, end_day, feed} blocks."""
+
+    entries: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SensRequest(BaseModel):
+    """Sensitivity-analysis settings."""
+
+    method: str = Field(default="local")          # local | morris
+    params: list[str] | None = None
+    outputs: list[str] = Field(default_factory=lambda: ["q_ch4", "ph_min"])
+    days: int = Field(default=20, ge=5, le=120)
+    delta: float = Field(default=0.05, gt=0, le=0.5)
+    trajectories: int = Field(default=8, ge=2, le=40)
+    levels: int = Field(default=4, ge=2, le=8)
+    window: int = Field(default=5, ge=1, le=20)
 class DailyAutoRequest(BaseModel):
     """Keep feeding by the recommendation for N days."""
 
@@ -894,6 +980,12 @@ def substrates_page() -> FileResponse:
 def daily_page() -> FileResponse:
     """Serve the day-by-day feeding view."""
     return FileResponse(STATIC_DIR / "daily.html")
+
+
+@app.get("/sensitivity")
+def sensitivity_page() -> FileResponse:
+    """Serve the sensitivity-analysis view."""
+    return FileResponse(STATIC_DIR / "sensitivity.html")
 
 
 @app.get("/optimize")
@@ -1061,12 +1153,52 @@ def api_daily_start(req: DailyStartRequest) -> dict:
 
 @app.post("/api/daily/advance")
 def api_daily_advance(req: DailyAdvanceRequest) -> dict:
-    """Feed today's blend and step one day."""
+    """Feed, then step the clock — one step, several steps, or up to a target day."""
     session = _ws_daily()
     if session is None:
         raise HTTPException(status_code=409, detail="会话未启动")
     try:
-        snap = _serial(session.advance, req.feed)
+        if req.target_day is not None:
+            snap = _serial(session.advance_to, req.target_day, req.step, req.feed)
+        else:
+            snap = None
+            for _ in range(int(req.steps)):
+                snap = _serial(session.advance, req.feed, req.step, req.use_plan)
+                req.feed = None  # 显式配料只作用于第一步
+        _save_daily(session, snap)
+        return snap
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+
+
+@app.get("/api/daily/plan")
+def api_daily_plan_get() -> dict:
+    """Current feeding plan."""
+    import substrates as sub_mod
+
+    session = _ws_daily()
+    if session is None:
+        return {"ok": False, "plan": [], "next_day": None}
+    return {
+        "ok": True,
+        "plan": session.plan,
+        "next_day": session.next_day,
+        "start_date": session.cfg.start_date,
+        "substrates": [{"id": s, "name": sub_mod.zh_name(s)} for s in session.ids],
+    }
+
+
+@app.post("/api/daily/plan")
+def api_daily_plan_set(req: DailyPlanRequest) -> dict:
+    """Replace the feeding plan."""
+    session = _ws_daily()
+    if session is None:
+        raise HTTPException(status_code=409, detail="会话未启动")
+    try:
+        _serial(session.set_plan, req.entries)
+        snap = session.snapshot()
         _save_daily(session, snap)
         return snap
     except ValueError as exc:
@@ -1080,6 +1212,168 @@ def api_daily_state() -> dict:
     """Current day-by-day snapshot (for refresh)."""
     session = _ws_daily()
     return session.snapshot() if session is not None else {"ok": False, "active": False}
+
+
+# ---------------------------------------------------------------------------
+# 敏感性分析：计算在后台跑，前端轮询进度（一次 Morris 要几十秒，不能卡住请求）
+# ---------------------------------------------------------------------------
+_SENS_LOCK = threading.Lock()
+_SENS: dict[str, Any] = {
+    "state": "idle",
+    "method": None,
+    "progress": 0,
+    "total": 0,
+    "result": None,
+    "error": None,
+    "started": 0.0,
+    "elapsed": 0.0,
+}
+
+
+def _sens_spec(session: Any) -> dict[str, Any]:
+    """Everything the background job needs, extracted on the solver thread.
+
+    The job must not touch the session: every call goes through the single-worker
+    executor, so a job that calls back into the app deadlocks itself.
+    """
+    return {
+        "ids": list(session.ids),
+        "flows": list(session.flows),
+        "v_liq": session.cfg.v_liq,
+        "v_gas": session.cfg.v_gas,
+        "t_c": session.cfg.t_c,
+        "k_la": session.cfg.k_la,
+        "start_date": session.cfg.start_date,
+        "state": session.plant.components["main_digester"].get_state(),
+        "t_days": session.t_days,
+    }
+
+
+def _run_sensitivity(payload: dict[str, Any], spec: dict[str, Any]) -> None:
+    """Run one analysis on the solver thread and publish the result."""
+    import sensitivity as sen
+    import daily as daily_mod
+
+    try:
+        params = list(payload.get("params") or sen.DEFAULT_PARAMS)
+        outputs = list(payload.get("outputs") or ["q_ch4", "ph_min"])
+        method = str(payload.get("method") or "local")
+        days = int(payload.get("days") or 20)
+        window = int(payload.get("window") or 5)
+
+        # 用一份独立的装置做分析：分析过程会反复改状态与参数，
+        # 不能拿正在跑的会话当试验品
+        cfg = daily_mod.DailyConfig(
+            substrate_ids=list(spec["ids"]),
+            flows=list(spec["flows"]),
+            v_liq=spec["v_liq"],
+            v_gas=spec["v_gas"],
+            t_c=spec["t_c"],
+            k_la=spec["k_la"],
+            start_date=spec["start_date"],
+        )
+        probe = daily_mod.DailySession(cfg)
+        probe.plant.components["main_digester"].set_state(spec["state"])
+        runner = sen.Runner(probe.plant, spec["state"], spec["ids"], spec["flows"], spec["t_c"], days, window)
+
+        k = len(params)
+        total = (1 + 2 * k) if method == "local" else int(payload.get("trajectories") or 8) * (k + 1)
+        with _SENS_LOCK:
+            _SENS["total"] = total
+            _SENS["progress"] = 0
+
+        def tick() -> None:
+            with _SENS_LOCK:
+                _SENS["progress"] += 1
+
+        runner.on_run = tick
+
+        if method == "local":
+            result = sen.local(runner, params, outputs, delta=float(payload.get("delta") or 0.05))
+        else:
+            result = sen.morris(
+                runner,
+                params,
+                outputs,
+                trajectories=int(payload.get("trajectories") or 8),
+                levels=int(payload.get("levels") or 4),
+            )
+        import substrates as sub_mod
+
+        result["day"] = spec["t_days"]
+        result["substrates"] = [{"id": s, "name": sub_mod.zh_name(s)} for s in spec["ids"]]
+        with _SENS_LOCK:
+            _SENS.update({"state": "done", "result": result, "error": None})
+    except Exception as exc:  # noqa: BLE001 - 后台任务要把错误带回去
+        with _SENS_LOCK:
+            _SENS.update({"state": "error", "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        with _SENS_LOCK:
+            _SENS["elapsed"] = round(time.perf_counter() - float(_SENS.get("started") or time.perf_counter()), 1)
+
+
+@app.get("/api/sensitivity/meta")
+def api_sens_meta() -> dict:
+    """Parameter library and outputs, for the page's controls."""
+    import sensitivity as sen
+
+    return {
+        "ok": True,
+        "params": [
+            {"id": k, **v} for k, v in sen.PARAM_LIBRARY.items()
+        ],
+        "defaults": sen.DEFAULT_PARAMS,
+        "outputs": [{"id": k, **v} for k, v in sen.OUTPUTS.items()],
+    }
+
+
+@app.post("/api/sensitivity/start")
+def api_sens_start(req: SensRequest) -> dict:
+    """Kick off an analysis in the background."""
+    import sensitivity as sen
+
+    session = _ws_daily()
+    if session is None:
+        raise HTTPException(status_code=409, detail="会话未启动：先在「按天推进」启动一个工作区会话")
+
+    with _SENS_LOCK:
+        if _SENS["state"] == "running":
+            raise HTTPException(status_code=409, detail="已有一次分析在运行，等它结束或稍后再试")
+        _SENS.update(
+            {
+                "state": "running",
+                "method": req.method,
+                "progress": 0,
+                "total": 0,
+                "result": None,
+                "error": None,
+                "started": time.perf_counter(),
+                "elapsed": 0.0,
+            }
+        )
+    payload = req.model_dump()
+    payload["params"] = payload.get("params") or sen.DEFAULT_PARAMS
+    # 快照在提交前取好：后台任务若再回调 _ws_daily()，会在单线程 executor 上自锁
+    spec = _serial(_sens_spec, session)
+    _WORKER.submit(_run_sensitivity, payload, spec)
+    return {"ok": True, "state": "running"}
+
+
+@app.get("/api/sensitivity/status")
+def api_sens_status() -> dict:
+    """Progress and, once finished, the result."""
+    with _SENS_LOCK:
+        out = {
+            "ok": True,
+            "state": _SENS["state"],
+            "method": _SENS["method"],
+            "progress": _SENS["progress"],
+            "total": _SENS["total"],
+            "error": _SENS["error"],
+            "elapsed": round(time.perf_counter() - float(_SENS["started"]), 1) if _SENS["state"] == "running" else _SENS["elapsed"],
+            "result": _SENS["result"],
+        }
+    return out
 
 
 @app.post("/api/daily/recommend")
@@ -1312,6 +1606,20 @@ def api_sensors_perturb(req: PerturbRequest) -> dict:
         raise HTTPException(status_code=409, detail="还没有会话：先在「按天推进」启动一个工作区会话")
     try:
         snap = _serial(session.perturb, req.factor, req.parameter)
+        _save_daily(session, snap)
+        return snap
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+
+
+@app.post("/api/sensors/reset")
+def api_sensors_reset() -> dict:
+    """Clear readings and filter state; the digester and the plan stay put."""
+    session = _ws_daily()
+    if session is None:
+        raise HTTPException(status_code=409, detail="还没有会话：先在工作区里启动一个")
+    try:
+        snap = _serial(session.reset_sensor)
         _save_daily(session, snap)
         return snap
     except Exception as exc:

@@ -63,7 +63,7 @@ function render() {
       try {
         await req(`/api/workspaces/${encodeURIComponent(b.dataset.open)}/open`, "POST");
         await load();
-        setStatus("已切换工作区。打开「按天推进」会接着这个进度跑。", "ok");
+        setStatus("已切换工作区。打开「日常运行」会接着这个进度跑。", "ok");
       } catch (e) {
         setStatus("切换失败：" + e.message, "err");
       }
